@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -464,6 +465,13 @@ var skinResourcePatch []byte
 //go:embed skin_geometry.json
 var skinGeometry []byte
 
+// Encode each fallback only when a client needs it. Servers and clients with
+// fully custom skins never initialise these strings.
+var defaultSkinData, defaultSkinResourcePatch, defaultSkinGeometry, defaultSkinGeometryVersion struct {
+	once    sync.Once
+	encoded string
+}
+
 // serverAddress returns the address in the form clients report it in their login request. For
 // networks addressed by a URL, such as NetherNet, clients repeat the port of the address after
 // it: 'https://<host>:<port>:<port>'.
@@ -525,18 +533,30 @@ func defaultClientData(address, username string, d *login.ClientData) {
 		d.SkinID = uuid.New().String()
 	}
 	if d.SkinData == "" {
-		d.SkinData = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0, 0, 0, 255}, 32*64))
+		defaultSkinData.once.Do(func() {
+			defaultSkinData.encoded = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0, 0, 0, 255}, 32*64))
+		})
+		d.SkinData = defaultSkinData.encoded
 		d.SkinImageHeight = 32
 		d.SkinImageWidth = 64
 	}
 	if d.SkinResourcePatch == "" {
-		d.SkinResourcePatch = base64.StdEncoding.EncodeToString(skinResourcePatch)
+		defaultSkinResourcePatch.once.Do(func() {
+			defaultSkinResourcePatch.encoded = base64.StdEncoding.EncodeToString(skinResourcePatch)
+		})
+		d.SkinResourcePatch = defaultSkinResourcePatch.encoded
 	}
 	if d.SkinGeometry == "" {
-		d.SkinGeometry = base64.StdEncoding.EncodeToString(skinGeometry)
+		defaultSkinGeometry.once.Do(func() {
+			defaultSkinGeometry.encoded = base64.StdEncoding.EncodeToString(skinGeometry)
+		})
+		d.SkinGeometry = defaultSkinGeometry.encoded
 	}
 	if d.SkinGeometryVersion == "" {
-		d.SkinGeometryVersion = base64.StdEncoding.EncodeToString([]byte("0.0.0"))
+		defaultSkinGeometryVersion.once.Do(func() {
+			defaultSkinGeometryVersion.encoded = base64.StdEncoding.EncodeToString([]byte("0.0.0"))
+		})
+		d.SkinGeometryVersion = defaultSkinGeometryVersion.encoded
 	}
 }
 
