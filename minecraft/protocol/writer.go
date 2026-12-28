@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image/color"
 	"io"
@@ -323,6 +324,12 @@ func (w *Writer) ItemDescriptorCount(i *ItemDescriptorCount) {
 // ItemInstance writes an ItemInstance i to the underlying buffer.
 func (w *Writer) ItemInstance(i *ItemInstance) {
 	x := &i.Stack
+	if dst, ok := w.w.(*bytes.Buffer); ok && x.NetworkID != w.shieldID &&
+		len(x.NBTData) == 0 && len(x.CanBePlacedOn) == 0 && len(x.CanBreak) == 0 {
+		writePlainItemInstance(dst, i)
+		return
+	}
+
 	id := int16(x.NetworkID)
 	w.Int16(&id)
 
@@ -338,6 +345,36 @@ func (w *Writer) ItemInstance(i *ItemInstance) {
 
 	IntegerFunc(&x.BlockRuntimeID, w.Varuint32)
 	w.itemUserData(itemStackUserData(x), x.NetworkID != 0, x.NetworkID == w.shieldID)
+}
+
+// writePlainItemInstance writes a stack with no variable user data in one write.
+// Its payload is either absent (air) or three zero lengths, so it needs no nested writer.
+func writePlainItemInstance(dst *bytes.Buffer, i *ItemInstance) {
+	const emptyDataLen = 2 + 4 + 4 // NBT length, placement count and break count.
+	const maxSize = 2 + 2 + 3*binary.MaxVarintLen32 + 1 + 1 + emptyDataLen
+	b := dst.AvailableBuffer()
+	if cap(b) < maxSize {
+		// Let Write grow the buffer only if the actual item does not fit.
+		b = make([]byte, 0, maxSize)
+	}
+	x := &i.Stack
+	b = binary.LittleEndian.AppendUint16(b, uint16(x.NetworkID))
+	b = binary.LittleEndian.AppendUint16(b, x.Count)
+	b = binary.AppendUvarint(b, uint64(x.MetadataValue))
+	if i.StackNetworkID == 0 {
+		b = append(b, 0)
+	} else {
+		b = append(b, 1)
+		b = binary.AppendVarint(b, int64(i.StackNetworkID))
+	}
+	b = binary.AppendUvarint(b, uint64(uint32(x.BlockRuntimeID)))
+	if x.NetworkID == 0 {
+		b = append(b, 0)
+	} else {
+		b = append(b, emptyDataLen)
+		b = append(b, make([]byte, emptyDataLen)...)
+	}
+	_, _ = dst.Write(b)
 }
 
 // Item writes an ItemStack x to the underlying buffer.
