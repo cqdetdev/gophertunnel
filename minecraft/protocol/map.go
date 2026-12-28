@@ -1,7 +1,10 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/binary"
 	"image/color"
+	"math/bits"
 )
 
 const (
@@ -103,4 +106,63 @@ type PixelRequest struct {
 func (x *PixelRequest) Marshal(r IO) {
 	r.RGBA(&x.Colour)
 	r.Uint16(&x.Index)
+}
+
+// MapPixels reads/writes a varuint32-prefixed slice of map pixels in BEARGB wire order (BGRA).
+func MapPixels(r IO, x *[]color.RGBA) {
+	switch v := r.(type) {
+	case *Writer:
+		if b, ok := v.w.(*bytes.Buffer); ok {
+			count := uint32(len(*x))
+			v.Varuint32(&count)
+			b.Grow(4 * int(count))
+			data := b.AvailableBuffer()
+			// Pack adjacent RGBA bytes as one word, then rotate AABBGGRR to BBGGRRAA.
+			for _, c := range (*x)[:count] {
+				abgr := uint32(c.R) | uint32(c.G)<<8 | uint32(c.B)<<16 | uint32(c.A)<<24
+				data = binary.BigEndian.AppendUint32(data, bits.RotateLeft32(abgr, 8))
+			}
+			b.Write(data)
+			return
+		}
+	case *Reader:
+		var count uint32
+		v.Varuint32(&count)
+		v.SliceLength(count, maxSliceLength)
+		if b, ok := v.r.(*bytes.Buffer); ok {
+			if uint64(count)*4 > uint64(b.Len()) {
+				// Skip complete pixels without allocating a result. Reading
+				// the last, incomplete pixel preserves the usual EOF error.
+				b.Next(b.Len() / 4 * 4)
+				var last color.RGBA
+				v.BEARGB(&last)
+				return
+			}
+			data := b.Next(int(count) * 4)
+			pixels := make([]color.RGBA, count)
+			for i := range pixels {
+				bgra := binary.BigEndian.Uint32(data[4*i : 4*i+4])
+				abgr := bits.RotateLeft32(bgra, -8)
+				pixels[i] = color.RGBA{R: byte(abgr), G: byte(abgr >> 8), B: byte(abgr >> 16), A: byte(abgr >> 24)}
+			}
+			*x = pixels
+			return
+		}
+
+		// Read other streams one colour at a time to preserve BEARGB errors.
+		// A stream without a known length must not allocate the entire declared count up front.
+		capacity := min(count, maxSliceLength)
+		if _, ok := v.r.(interface{ Len() int }); ok {
+			capacity = count
+		}
+		pixels := make([]color.RGBA, 0, capacity)
+		for range count {
+			var c color.RGBA
+			v.BEARGB(&c)
+			pixels = append(pixels, c)
+		}
+		*x = pixels
+		return
+	}
+	FuncSlice(r, x, r.BEARGB)
 }
