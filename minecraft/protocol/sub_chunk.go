@@ -1,5 +1,7 @@
 package protocol
 
+import "bytes"
+
 const (
 	HeightMapDataNone = iota
 	HeightMapDataHasData
@@ -68,6 +70,22 @@ type HeightMap [16][16]int8
 
 // Marshal encodes/decodes a HeightMap.
 func (x *HeightMap) Marshal(r IO) {
+	if w, ok := r.(*Writer); ok {
+		if buf, ok := w.w.(*bytes.Buffer); ok {
+			// Each row starts with the single-byte varuint32 length 16.
+			buf.Grow(16 * (1 + 16))
+			dst := buf.AvailableBuffer()
+			for _, row := range x {
+				dst = append(dst, 16,
+					byte(row[0]), byte(row[1]), byte(row[2]), byte(row[3]),
+					byte(row[4]), byte(row[5]), byte(row[6]), byte(row[7]),
+					byte(row[8]), byte(row[9]), byte(row[10]), byte(row[11]),
+					byte(row[12]), byte(row[13]), byte(row[14]), byte(row[15]))
+			}
+			buf.Write(dst)
+			return
+		}
+	}
 	for z := range x {
 		n := uint32(16)
 		r.Varuint32(&n)
