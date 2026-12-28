@@ -1,5 +1,7 @@
 package packet
 
+import "maps"
+
 // RegisterPacketFromClient registers a function that returns a packet for a
 // specific ID. Packets with this ID coming in from connections will resolve to
 // the packet returned by the function passed. noinspection
@@ -26,21 +28,13 @@ type Pool map[uint32]func() Packet
 // NewClientPool returns a new pool containing packets sent by a client.
 // Packets may be retrieved from it simply by indexing it with the packet ID.
 func NewClientPool() Pool {
-	p := Pool{}
-	for id, pk := range packetsFromClient {
-		p[id] = pk
-	}
-	return p
+	return maps.Clone(packetsFromClient)
 }
 
 // NewServerPool returns a new pool containing packets sent by a server.
 // Packets may be retrieved from it simply by indexing it with the packet ID.
 func NewServerPool() Pool {
-	p := Pool{}
-	for id, pk := range packetsFromServer {
-		p[id] = pk
-	}
-	return p
+	return maps.Clone(packetsFromServer)
 }
 
 func init() {
