@@ -42,6 +42,9 @@ var (
 	// FlateCompression is the implementation of the Flate compression
 	// algorithm. This is used by default.
 	FlateCompression flateCompression
+	// FastFlateCompression uses Flate level 1 to reduce compression time at the
+	// cost of potentially larger batches. It is wire-compatible with FlateCompression.
+	FastFlateCompression = flateCompression{fast: true}
 	// SnappyCompression is the implementation of the Snappy compression
 	// algorithm. Snappy currently crashes devices without `avx2`.
 	SnappyCompression snappyCompression
@@ -53,7 +56,7 @@ type (
 	// nopCompression is an empty implementation that does not compress data.
 	nopCompression struct{}
 	// flateCompression is the implementation of the Flate compression algorithm.
-	flateCompression struct{}
+	flateCompression struct{ fast bool }
 	// snappyCompression is the implementation of the Snappy compression algorithm.
 	snappyCompression struct{}
 )
@@ -64,13 +67,29 @@ var (
 	flateDecompressPool = sync.Pool{
 		New: func() any { return flate.NewReader(bytes.NewReader(nil)) },
 	}
-	flateCompressPool = sync.Pool{
+	flateCompressPool     = newFlateWriterPool(6)
+	fastFlateCompressPool = newFlateWriterPool(flate.BestSpeed)
+)
+
+func newFlateWriterPool(level int) *sync.Pool {
+	return &sync.Pool{
 		New: func() any {
-			w, _ := flate.NewWriter(io.Discard, 6)
+			w, _ := flate.NewWriter(io.Discard, level)
 			return w
 		},
 	}
-)
+}
+
+// sameCompression ignores the encoder's Flate level but still requires an exact
+// match for custom implementations, even if they advertise the same ID.
+func sameCompression(a, b Compression) bool {
+	if a == b {
+		return true
+	}
+	_, aFlate := a.(flateCompression)
+	_, bFlate := b.(flateCompression)
+	return aFlate && bFlate
+}
 
 // EncodeCompression ...
 func (nopCompression) EncodeCompression() uint16 {
@@ -96,15 +115,19 @@ func (flateCompression) EncodeCompression() uint16 {
 }
 
 // Compress ...
-func (flateCompression) Compress(decompressed []byte) ([]byte, error) {
+func (c flateCompression) Compress(decompressed []byte) ([]byte, error) {
+	pool := flateCompressPool
+	if c.fast {
+		pool = fastFlateCompressPool
+	}
 	compressed := internal.BufferPool.Get().(*bytes.Buffer)
-	w := flateCompressPool.Get().(*flate.Writer)
+	w := pool.Get().(*flate.Writer)
 
 	defer func() {
 		// Reset the buffer, so we can return it to the buffer pool safely.
 		compressed.Reset()
 		internal.BufferPool.Put(compressed)
-		flateCompressPool.Put(w)
+		pool.Put(w)
 	}()
 
 	w.Reset(compressed)

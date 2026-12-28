@@ -206,7 +206,7 @@ func (decoder *Decoder) readBatch() (data []byte, pooled *[]byte, err error) {
 			if !ok {
 				return nil, nil, fmt.Errorf("decompress batch: unknown compression algorithm %v", data[0])
 			}
-			if compression != decoder.compression {
+			if !sameCompression(compression, decoder.compression) {
 				return nil, nil, fmt.Errorf("decompress batch: unexpected compression algorithm: got %v, expected %v", compression, decoder.compression)
 			}
 			data, pooled, err = decoder.decompressBatch(compression, data[1:])
