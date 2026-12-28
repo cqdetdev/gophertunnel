@@ -3,16 +3,29 @@ package text
 import (
 	"fmt"
 	"golang.org/x/net/html"
-	"regexp"
 	"strings"
 )
 
-// cleaner represents the regex used to clean Minecraft formatting codes from a string.
-var cleaner = regexp.MustCompile("§[0-9a-v]")
-
 // Clean removes all Minecraft formatting codes from the string passed.
 func Clean(s string) string {
-	return cleaner.ReplaceAllString(s, "")
+	before, after, found := strings.Cut(s, "§")
+	if !found {
+		return s
+	}
+	var b strings.Builder
+	// Formatting codes may account for almost the entire input.
+	b.Grow(min(len(s), 256))
+	for found {
+		b.WriteString(before)
+		if len(after) > 0 && ('0' <= after[0] && after[0] <= '9' || 'a' <= after[0] && after[0] <= 'v') {
+			after = after[1:]
+		} else {
+			b.WriteString("§")
+		}
+		before, after, found = strings.Cut(after, "§")
+	}
+	b.WriteString(before)
+	return b.String()
 }
 
 // ANSI converts all Minecraft text formatting codes in the values passed to ANSI formatting codes, so that
@@ -36,6 +49,13 @@ func ANSI(a ...any) string {
 // `<red>Hello <bold>World</bold>!</red>`
 func Colourf(format string, a ...any) string {
 	str := fmt.Sprintf(format, a...)
+	if str == "" {
+		return ""
+	}
+	// Plain text produces a single unchanged text token with a leading reset.
+	if !strings.ContainsAny(str, "<&\r\x00") {
+		return Reset + str
+	}
 
 	e := &enc{w: &strings.Builder{}, first: true}
 	t := html.NewTokenizer(strings.NewReader(str))
