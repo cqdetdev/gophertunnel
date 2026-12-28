@@ -199,7 +199,8 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 	case reflect.Slice:
 		e.depth++
 		elemType := val.Type().Elem()
-		if elemType.Kind() == reflect.Interface {
+		elemKind := elemType.Kind()
+		if elemKind == reflect.Interface {
 			if val.Len() == 0 {
 				// If the slice is empty, we cannot find out the type of the interface slice. Luckily the NBT
 				// format allows a byte type for empty lists.
@@ -220,10 +221,21 @@ func (e *Encoder) encode(val reflect.Value, tagName string) error {
 		if err := e.Encoding.WriteInt32(e.w, int32(val.Len())); err != nil {
 			return err
 		}
-		for i := 0; i < val.Len(); i++ {
-			nestedValue := val.Index(i)
-			if err := e.encode(nestedValue, ""); err != nil {
+		if elemKind == reflect.Uint8 && val.Len() != 0 {
+			// The bytes are already in wire order. Write directly like WriteByte
+			// so that subsequent errors report the same offset.
+			n, err := e.w.Writer.Write(val.Bytes())
+			if err != nil {
 				return err
+			}
+			if n != val.Len() {
+				return io.ErrShortWrite
+			}
+		} else {
+			for i := 0; i < val.Len(); i++ {
+				if err := e.encode(val.Index(i), ""); err != nil {
+					return err
+				}
 			}
 		}
 		e.depth--
