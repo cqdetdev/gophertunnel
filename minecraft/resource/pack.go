@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/df-mc/jsonc"
 	"github.com/google/uuid"
@@ -26,9 +27,8 @@ type Pack struct {
 	// downloadURL is the URL that the resource pack can be downloaded from. If the string is empty, then the
 	// resource pack will be downloaded over RakNet rather than HTTP.
 	downloadURL string
-	// content is a bytes.Reader that contains the full content of the zip file. It is used to send the full
-	// data to a client.
-	content *bytes.Reader
+	// content holds the archive bytes and is shared by all copies of the pack.
+	content *packContent
 	// contentKey is the key used to encrypt the files. The client uses this to decrypt the resource pack if encrypted.
 	// If nothing is encrypted, this field can be left as an empty string.
 	contentKey string
@@ -36,6 +36,36 @@ type Pack struct {
 	// checksum is the SHA256 checksum of the full content of the file. It is sent to the client so that it
 	// can 'verify' the download.
 	checksum [32]byte
+}
+
+type packContent struct {
+	bytes.Reader
+	mu        sync.Mutex
+	directory *zip.Reader
+}
+
+// zipReader parses the directory on the first ReadFile. Packs used only for
+// transfer don't need it. Each file can be opened concurrently after parsing.
+func (c *packContent) zipReader() (*zip.Reader, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.directory != nil {
+		return c.directory, nil
+	}
+	r, err := zip.NewReader(&c.Reader, c.Size())
+	if err != nil {
+		return nil, err
+	}
+	// Let archive/zip recheck exceptional names on each open. Their
+	// acceptance depends on the runtime zipinsecurepath setting.
+	for _, f := range r.File {
+		if f.Name != "" && (!filepath.IsLocal(f.Name) || strings.Contains(f.Name, "\\")) {
+			return r, nil
+		}
+	}
+	c.directory = r
+	return r, nil
 }
 
 // ReadPath compiles a resource pack found at the path passed. The resource pack must either be a zip archive
@@ -233,8 +263,7 @@ func (pack *Pack) ReadAt(b []byte, off int64) (n int, err error) {
 
 // ReadFile reads a specific file from the Pack's content and returns its content as a byte slice.
 func (p *Pack) ReadFile(filePath string) ([]byte, error) {
-	// Create a new zip reader from the content of the bytes.Reader
-	zipReader, err := zip.NewReader(p.content, int64(p.content.Size()))
+	zipReader, err := p.content.zipReader()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create zip reader: %w", err)
 	}
@@ -316,7 +345,8 @@ func compile(path string) (*Pack, error) {
 		return nil, fmt.Errorf("read resource pack file content: %w", err)
 	}
 	checksum := sha256.Sum256(content)
-	contentReader := bytes.NewReader(content)
+	contentReader := &packContent{}
+	contentReader.Reset(content)
 
 	return &Pack{manifest: manifest, checksum: checksum, content: contentReader}, nil
 }
